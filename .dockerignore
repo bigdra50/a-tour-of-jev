@@ -1,0 +1,8 @@
+.git
+.githooks
+node_modules
+.env
+.env.*
+*.log
+docs
+test
