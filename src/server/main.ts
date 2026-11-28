@@ -2,6 +2,7 @@
 // .env.local は Bun の自動読み込みを切って（--no-env-file）自前で読む。
 // シェルの変数が .env.local の同名変数を隠しても、両方のキーを拾えるようにするため（credentials.ts 参照）。
 
+import { fileURLToPath } from "node:url";
 import { createGateway } from "@ai-sdk/gateway";
 import { parseLang } from "../contract/lang.ts";
 import homepage from "../web/index.html";
@@ -25,7 +26,7 @@ async function readEnvLocal(): Promise<Record<string, string>> {
 /** 学習者のコードを動かす Web Worker。Bun の HTML バンドラは Worker を束ねないので、ここで別にビルドする。 */
 async function buildWorker(): Promise<string> {
   const result = await Bun.build({
-    entrypoints: [new URL("src/web/runner/worker.ts", ROOT).pathname],
+    entrypoints: [fileURLToPath(new URL("src/web/runner/worker.ts", ROOT))],
     target: "browser",
     format: "esm",
     minify: production,
