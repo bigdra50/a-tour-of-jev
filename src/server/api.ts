@@ -21,6 +21,7 @@ import {
   validateSystemOneRequest,
 } from "../contract/validate.ts";
 import { type Credentials, maskKey, type ResolvedKey } from "./credentials.ts";
+import { factsOf, inspectRequest, isApiPath, type Policy } from "./guard.ts";
 import type { UpstreamFailure } from "./providers/errors.ts";
 import { GATEWAY_JEV_MODEL } from "./providers/gateway.ts";
 import type { LlmProvider } from "./providers/llm.ts";
@@ -34,6 +35,8 @@ export interface ApiDeps {
   readonly llmModels: () => Promise<readonly LlmModelInfo[]>;
   /** ミリ秒の単調時計。テストで差し替える。 */
   readonly now?: () => number;
+  /** どの要求に応えるか。ローカルの動作かホスト型か。 */
+  readonly policy: Policy;
 }
 
 type ApiError = ApiErrorBody["error"];
@@ -81,41 +84,6 @@ function fromUpstream(failure: UpstreamFailure, lang: Lang): Response {
 function providerStatus(configured: boolean, key: ResolvedKey | undefined, lang: Lang): ProviderStatus {
   if (!configured) return { configured: false };
   return key ? { configured, from: key.from[lang], masked: maskKey(key.key) } : { configured };
-}
-
-// このサーバーは API キーを持って上流を代理で呼ぶ。自分のブラウザの、このページからの呼び出しだけを通す。
-const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
-const hostnameOf = (host: string): string =>
-  host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : (host.split(":")[0] ?? host);
-
-function rejectForeign(request: Request, lang: Lang): Response | undefined {
-  const host = request.headers.get("host") ?? new URL(request.url).host;
-  // Host を見るのは DNS リバインディング（外部のドメイン名を 127.0.0.1 に向ける手口）を防ぐため
-  if (!LOCAL_HOSTNAMES.has(hostnameOf(host))) {
-    return apiError(403, {
-      code: "forbidden",
-      message: pick(
-        { ja: "この API は localhost からだけ呼べます", en: "This API can only be called from localhost" },
-        lang,
-      ),
-    });
-  }
-  const origin = request.headers.get("origin");
-  if (origin !== null && (!URL.canParse(origin) || new URL(origin).host !== host)) {
-    return apiError(403, {
-      code: "forbidden",
-      message: pick({ ja: "ほかのサイトからは呼べません", en: "Calls from other sites are not allowed" }, lang),
-    });
-  }
-  // JSON 以外の POST はブラウザのプリフライト（事前確認）なしで送れてしまうので断る
-  if (request.method === "POST" && !request.headers.get("content-type")?.includes("application/json")) {
-    return apiError(415, {
-      code: "invalid_request",
-      message: pick({ ja: "本文は application/json で送ってください", en: "Send the body as application/json" }, lang),
-    });
-  }
-  return undefined;
 }
 
 type Parsed<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly response: Response };
@@ -242,6 +210,7 @@ export function createApi(deps: ApiDeps): (request: Request) => Promise<Response
   };
 
   const routes: Readonly<Record<string, Readonly<Record<string, Handler>>>> = {
+    "/api/health": { GET: async () => json(200, { status: "ok" }) },
     "/api/status": { GET: status },
     "/api/systemone": { POST: systemOne },
     "/api/llm/evaluate": { POST: llmEvaluate },
@@ -250,10 +219,10 @@ export function createApi(deps: ApiDeps): (request: Request) => Promise<Response
 
   return async (request) => {
     const { pathname } = new URL(request.url);
-    if (pathname !== "/api" && !pathname.startsWith("/api/")) return undefined;
+    if (!isApiPath(pathname)) return undefined;
     const lang = parseLang(request.headers.get("accept-language"));
-    const rejected = rejectForeign(request, lang);
-    if (rejected) return rejected;
+    const verdict = inspectRequest(deps.policy, factsOf(request));
+    if (!verdict.ok) return apiError(verdict.status, { code: verdict.code, message: verdict.message[lang] });
     const route = routes[pathname];
     if (!route) {
       return apiError(404, {

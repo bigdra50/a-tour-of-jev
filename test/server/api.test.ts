@@ -65,6 +65,7 @@ function api(overrides: Partial<ApiDeps> = {}) {
       clock += 25;
       return clock;
     },
+    policy: { mode: "local" },
     ...overrides,
   });
 }

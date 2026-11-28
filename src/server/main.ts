@@ -2,13 +2,17 @@
 // .env.local は Bun の自動読み込みを切って（--no-env-file）自前で読む。
 // シェルの変数が .env.local の同名変数を隠しても、両方のキーを拾えるようにするため（credentials.ts 参照）。
 
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createGateway } from "@ai-sdk/gateway";
-import { parseLang } from "../contract/lang.ts";
+import { type Localized, parseLang } from "../contract/lang.ts";
 import homepage from "../web/index.html";
 import { createApi } from "./api.ts";
+import { parseServerConfig } from "./config.ts";
 import { type Credentials, maskKey, parseEnvFile, resolveCredentials } from "./credentials.ts";
 import { createModelCatalog } from "./gateway-models.ts";
+import type { Policy } from "./guard.ts";
+import { buildPages, servePages } from "./pages.ts";
 import { createGatewayJevProvider } from "./providers/gateway.ts";
 import { createLlmProvider } from "./providers/llm.ts";
 import { createTypeSafeProvider } from "./providers/typesafe.ts";
@@ -17,6 +21,14 @@ const ROOT = new URL("../../", import.meta.url);
 const production = process.env.NODE_ENV === "production";
 // 端末に出すログの言語。ブラウザの画面の言語とは別に、端末のロケールに合わせる
 const lang = parseLang(process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG);
+
+const say = (text: Localized) => text[lang];
+
+/** 起動できない理由を表示して、0 でない終了コードで終わる。 */
+function exitWith(lines: readonly Localized[]): never {
+  console.error(lines.map(say).join("\n"));
+  process.exit(1);
+}
 
 async function readEnvLocal(): Promise<Record<string, string>> {
   const file = Bun.file(new URL(".env.local", ROOT));
@@ -49,6 +61,17 @@ function describeKeys(credentials: Credentials): string[] {
 }
 
 const envLocal = await readEnvLocal();
+// 同じ名前の変数は、シェルの環境変数を .env.local より優先する
+const config = parseServerConfig({ vars: { ...envLocal, ...process.env }, home: homedir(), cwd: process.cwd() }).match(
+  (value) => value,
+  (errors) =>
+    exitWith([
+      { ja: "設定が正しくないので起動しません", en: "The tour does not start because of invalid settings" },
+      ...errors,
+    ]),
+);
+const policy: Policy = config.mode === "hosted" ? { mode: "hosted", origin: config.origin } : { mode: "local" };
+
 const credentials = resolveCredentials([
   { origin: { ja: "環境変数", en: "environment variable" }, vars: process.env },
   { origin: ".env.local", vars: envLocal },
@@ -74,37 +97,66 @@ const api = createApi({
     ? { llm: createLlmProvider({ languageModel: (id) => gateway.languageModel(id), price: catalog.price }) }
     : {}),
   llmModels: catalog.curated,
+  policy,
 });
 
 const workerSource = await buildWorker();
-const port = Number(process.env.PORT ?? envLocal.PORT ?? 8765);
+const worker = { body: workerSource, type: "text/javascript; charset=utf-8" };
 
-const server = Bun.serve({
-  // API キーを持つサーバーなので、同じ LAN のほかの端末からは届かないようにする
-  hostname: "127.0.0.1",
-  port,
-  development: !production,
-  routes: {
-    "/": homepage,
-    "/runner-worker.js": () =>
-      new Response(workerSource, { headers: { "content-type": "text/javascript; charset=utf-8" } }),
-  },
-  async fetch(request) {
-    return (await api(request)) ?? new Response("Not Found", { status: 404 });
-  },
+const server =
+  config.mode === "local"
+    ? Bun.serve({
+        // API キーを持つサーバーなので、同じ LAN のほかの端末からは届かないようにする
+        hostname: config.hostname,
+        port: config.port,
+        development: !production,
+        routes: {
+          "/": homepage,
+          "/runner-worker.js": () => new Response(worker.body, { headers: { "content-type": worker.type } }),
+        },
+        async fetch(request) {
+          return (await api(request)) ?? new Response("Not Found", { status: 404 });
+        },
+      })
+    : await (async () => {
+        const pages = await buildPages(fileURLToPath(new URL("src/web/index.html", ROOT)), production);
+        const serve = servePages(policy, new Map([...pages, ["/runner-worker.js", worker]]));
+        return Bun.serve({
+          hostname: config.hostname,
+          port: config.port,
+          development: false,
+          async fetch(request) {
+            return (await api(request)) ?? serve(request);
+          },
+        });
+      })();
+
+// コンテナの PID 1 で動くと、SIGTERM の既定の動作（終了）が働かない。受けて、処理中の要求を終えてから止まる
+process.on("SIGTERM", () => {
+  void server.stop().then(() => process.exit(0));
 });
 
 console.log(
   [
-    `A Tour of Jev: http://localhost:${server.port}/`,
+    config.mode === "local"
+      ? `A Tour of Jev: http://localhost:${server.port}/`
+      : `A Tour of Jev: ${config.origin.origin}/ (${lang === "ja" ? "待ち受け" : "listening on"} ${config.hostname}:${server.port})`,
     ...describeKeys(credentials),
     ...credentials.notes.map((note) => (lang === "ja" ? `  注: ${note.ja}` : `  Note: ${note.en}`)),
     ...(credentials.typesafe || credentials.gateway
       ? []
       : [
-          lang === "ja"
-            ? "  キーが 1 つもありません。.env.example を .env.local にコピーして値を入れ、再起動してください"
-            : "  No API keys found. Copy .env.example to .env.local, fill in the values, and restart",
+          `  ${say(
+            config.mode === "local"
+              ? {
+                  ja: "キーが 1 つもありません。.env.example を .env.local にコピーして値を入れ、再起動してください",
+                  en: "No API keys found. Copy .env.example to .env.local, fill in the values, and restart",
+                }
+              : {
+                  ja: "キーが 1 つもありません。TYPESAFE_API_KEY か AI_GATEWAY_API_KEY を環境変数で渡して、再起動してください",
+                  en: "No API keys found. Pass TYPESAFE_API_KEY or AI_GATEWAY_API_KEY as environment variables, and restart",
+                },
+          )}`,
         ]),
   ].join("\n"),
 );
