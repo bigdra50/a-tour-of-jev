@@ -40,6 +40,77 @@ The server reads both the variables exported in your shell and `.env.local`.
 - You can keep a Gateway key in your shell's `TYPESAFE_API_KEY` and put a TypeSafe key in `TYPESAFE_API_KEY` in `.env.local`. Both are used
 - Switch between the TypeSafe API and Vercel AI Gateway with the Route menu at the top of the page
 
+## Configuration
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `TOUR_PUBLIC_ORIGIN` | (unset) | Public origin, such as `https://tour-jev.example.com`. Setting it switches the server to hosted mode |
+| `TOUR_BIND` | `0.0.0.0` | Address to listen on in hosted mode. Without `TOUR_PUBLIC_ORIGIN`, the server always listens on `127.0.0.1` |
+| `TOUR_PORT` | `8765` | Port to listen on. `PORT` is read too; `TOUR_PORT` wins when both are set |
+| `TOUR_DATA_DIR` | `$XDG_DATA_HOME/a-tour-of-jev` | Folder for `progress.json`. Falls back to `~/.local/share/a-tour-of-jev` when `XDG_DATA_HOME` is unset |
+
+- Variables are read from the shell and from `.env.local`. The shell wins
+- `TOUR_PUBLIC_ORIGIN` must be `https://<host>` or `https://<host>:<port>`, with no path, query, or trailing `/`. `http://` is accepted only for `localhost`, `127.0.0.1`, and `[::1]`
+- Ports must be integers from 1 to 65535
+- With any other value, the server prints the reason and exits with a non-zero code
+
+| | Local mode | Hosted mode |
+| --- | --- | --- |
+| Listens on | `127.0.0.1` | `TOUR_BIND` |
+| Accepted requests | `/api/*`: `Host` is `localhost`, `127.0.0.1`, or `[::1]`, and `Origin` is absent or on the same host | Every path: `Host` equals the host (and port) of `TOUR_PUBLIC_ORIGIN`, and `Origin` is absent or equal to `TOUR_PUBLIC_ORIGIN` |
+| Rejected requests | `403` | `403` |
+
+Hosted mode has no authentication of its own.
+Put it behind a proxy that authenticates users, because anyone who reaches it can spend your API keys.
+
+## Docker
+
+```bash
+docker build -t a-tour-of-jev .
+docker run -d --name a-tour-of-jev \
+  --read-only --tmpfs /tmp \
+  -p 127.0.0.1:8785:8785 \
+  -v a-tour-of-jev-data:/data \
+  -e TOUR_PUBLIC_ORIGIN=https://tour-jev.example.com \
+  -e TYPESAFE_API_KEY -e AI_GATEWAY_API_KEY \
+  a-tour-of-jev
+```
+
+| Item | Value |
+| --- | --- |
+| Port in the container | `8785` (`TOUR_PORT`) |
+| User | `bun` (uid 1000) |
+| Writable paths | `/data` (`TOUR_DATA_DIR`, a volume) and `/tmp` |
+| API keys | `TYPESAFE_API_KEY`, `AI_GATEWAY_API_KEY` as environment variables. The image has no keys and no `.env.local` |
+| Outbound hosts | `api.typesafe.ai`, `ai-gateway.vercel.sh` |
+| Health check | `GET /api/health`, sent with the `Host` of `TOUR_PUBLIC_ORIGIN` |
+
+## Progress API
+
+Progress is a set of completed lesson IDs, stored in `$TOUR_DATA_DIR/progress.json`.
+The Playground is not part of it.
+
+| Request | Response |
+| --- | --- |
+| `GET /api/progress` | `200`, `{"completed": ["choice", "hello"]}` |
+| `POST /api/progress`, body `{"completed": [...]}` | `200`, the union with the stored set. `400` if any ID is unknown or the body has another shape; nothing is stored then |
+| `DELETE /api/progress` | `200`, `{"completed": []}` |
+| `GET /api/progress/summary` | `200`, completion per part and lesson in table-of-contents order, titled in the `Accept-Language` language |
+| `GET /api/health` | `200` |
+
+- `completed` has no duplicates and is sorted
+- `POST` needs `content-type: application/json`, or it gets `415`
+
+```json
+{
+  "id": "a-tour-of-jev",
+  "title": "A Tour of Jev",
+  "parts": [
+    { "title": "First steps", "items": [{ "id": "hello", "title": "Hello Jev", "completed": true }] }
+  ]
+}
+```
+
 ## Lessons
 
 | Part | Lessons |
@@ -51,7 +122,8 @@ The server reads both the variables exported in your shell and `.env.local`.
 | Limits and combinations | What Jev is bad at, using Japanese, comparing with a small LLM, combining with an LLM, the AI SDK and Gateway |
 
 The last page, Playground, is a scratchpad with no exercise.
-Your code and progress are saved in the browser.
+Your code is saved in the browser, and your progress on the server.
+Progress that an earlier version saved in the browser is sent to the server when you first open the page.
 
 ## Development
 
@@ -66,8 +138,8 @@ Besides the Vercel AI Gateway keys covered by the recommended rules, it also det
 
 | Path | Contents |
 | --- | --- |
-| `src/contract/` | Jev's HTTP contract, and the types, validation, and pricing of this tutorial's server API |
-| `src/server/` | The Bun server: key resolution and three upstreams (TypeSafe API, Gateway, small LLMs) |
+| `src/contract/` | Jev's HTTP contract, and the types, validation, and pricing of this tutorial's server API, including progress |
+| `src/server/` | The Bun server: settings, request checks, progress storage, key resolution, and three upstreams (TypeSafe API, Gateway, small LLMs) |
 | `src/web/runner/` | Runs the learner's code in a Web Worker |
 | `src/web/lessons/` | Lesson text and exercise checks. Starter code is in `code/ja/*.js` and `code/en/*.js` |
 | `src/web/app/` | The React UI. Its text is in `i18n.tsx` |
