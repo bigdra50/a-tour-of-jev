@@ -30,6 +30,8 @@ export interface Messages {
   readonly approximately: (yen: ReactNode) => ReactNode;
 
   readonly progressDone: string;
+  /** サーバーと進捗を同期できなかったときの説明。reason はサーバーか fetch のエラーの文。 */
+  readonly progressUnsynced: (reason: string) => string;
   readonly completed: string;
   readonly lessonCompletedTitle: string;
   readonly requiresLlm: ReactNode;
@@ -108,6 +110,8 @@ const ja: Messages = {
   approximately: (yen) => <>（約 {yen}）</>,
 
   progressDone: "完了",
+  progressUnsynced: (reason) =>
+    `サーバーと進捗を同期できません（${reason}）。合格した課題はこのブラウザに残し、次に開いたときに送ります`,
   completed: "完了",
   lessonCompletedTitle: "このレッスンは完了しています",
   requiresLlm: (
@@ -216,6 +220,8 @@ const en: Messages = {
   approximately: () => null,
 
   progressDone: "done",
+  progressUnsynced: (reason) =>
+    `Could not sync progress with the server (${reason}). Exercises you pass are kept in this browser and sent the next time you open the tour`,
   completed: "Done",
   lessonCompletedTitle: "You have completed this lesson",
   requiresLlm: (

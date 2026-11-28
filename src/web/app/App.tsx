@@ -4,10 +4,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProviderId, StatusResponse } from "../../contract/jev.ts";
 import { LANGS, type Lang } from "../../contract/lang.ts";
 import { findLesson, LESSONS } from "../lessons/index.ts";
-import type { Lesson, LessonId } from "../lessons/types.ts";
+import { isProgressKey, PROGRESS_KEYS } from "../lessons/progress.ts";
+import type { Lesson } from "../lessons/types.ts";
 import { fetchStatus } from "../lib/api.ts";
+import {
+  httpProgressTransport,
+  type ProgressDeps,
+  type ProgressSync,
+  recordCompletion,
+  syncProgress,
+} from "../lib/progress.ts";
 import { addFinishedCalls, EMPTY_TOTALS, newlyFinished, type SessionTotals } from "../lib/session.ts";
-import { load, save } from "../lib/storage.ts";
+import { load, remove, save } from "../lib/storage.ts";
 import { type RunHandle, startRun } from "../runner/controller.ts";
 import type { RunRecord } from "../runner/record.ts";
 import { Header, type HeaderSettings } from "./Header.tsx";
@@ -19,6 +27,17 @@ import { Toc } from "./Toc.tsx";
 
 const FIRST_LESSON = LESSONS[0] as Lesson;
 const FALLBACK_LLM = "openai/gpt-5.6-luna";
+
+// 進捗の正本はサーバー。"done" には、前の版がブラウザに保存した進捗と、サーバーへ送れなかった進捗を置く
+const PROGRESS: ProgressDeps = {
+  transport: httpProgressTransport,
+  pending: {
+    load: () => load<unknown>("done", undefined),
+    save: (keys) => save("done", keys),
+    clear: () => remove("done"),
+  },
+  known: PROGRESS_KEYS,
+};
 
 interface StoredSettings {
   readonly provider?: ProviderId;
@@ -55,7 +74,8 @@ export function App() {
   const [status, setStatus] = useState<StatusResponse>();
   const [statusError, setStatusError] = useState<string>();
   const [stored, setStored] = useState<StoredSettings>(() => load("settings", {}));
-  const [done, setDone] = useState<ReadonlySet<LessonId>>(() => new Set(load<LessonId[]>("done", [])));
+  const [done, setDone] = useState<ReadonlySet<string>>(() => new Set());
+  const [progressError, setProgressError] = useState<string>();
   const [codes, setCodes] = useState<Readonly<Record<string, string>>>(() => load("codes", {}));
   const [lesson, setLesson] = useState<Lesson>(
     () => lessonFromHash() ?? findLesson(load("current", FIRST_LESSON.id)) ?? FIRST_LESSON,
@@ -84,8 +104,17 @@ export function App() {
     document.documentElement.lang = lang;
   }, [lang]);
 
+  // 進捗は減らない（画面から消す操作は無い）ので、サーバーの集合と画面の集合の和集合を表示する
+  const applyProgress = useCallback((sync: ProgressSync) => {
+    setDone((current) => new Set([...current, ...sync.completed]));
+    setProgressError(sync.kind === "unsynced" ? sync.error : undefined);
+  }, []);
+
+  useEffect(() => {
+    void syncProgress(PROGRESS).then(applyProgress);
+  }, [applyProgress]);
+
   useEffect(() => save("settings", stored), [stored]);
-  useEffect(() => save("done", [...done]), [done]);
   useEffect(() => save("codes", codes), [codes]);
   useEffect(() => save("totals", totals, "session"), [totals]);
 
@@ -128,9 +157,12 @@ export function App() {
       setRunning(false);
       const succeeded = record.status === "done" && record.calls.some((call) => call.status === "ok");
       const passed = target.exercise ? target.exercise.check(record).pass : succeeded;
-      if (succeeded && passed) setDone((current) => new Set(current).add(target.id));
+      if (succeeded && passed && isProgressKey(target.id)) {
+        setDone((current) => new Set(current).add(target.id));
+        void recordCompletion(PROGRESS, target.id).then(applyProgress);
+      }
     });
-  }, [lesson, codes, settings, lang]);
+  }, [lesson, codes, settings, lang, applyProgress]);
 
   const runRef = useRef(runCode);
   runRef.current = runCode;
@@ -176,7 +208,7 @@ export function App() {
         />
         <div className="workspace">
           <aside id="toc-panel" className="toc-panel">
-            <Toc current={lesson.id} done={done} onNavigate={() => setTocOpen(false)} />
+            <Toc current={lesson.id} done={done} syncError={progressError} onNavigate={() => setTocOpen(false)} />
           </aside>
           <button
             type="button"

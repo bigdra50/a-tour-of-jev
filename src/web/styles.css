@@ -283,6 +283,14 @@ kbd {
   background: var(--mass);
 }
 
+.toc-sync-error {
+  margin: -10px 8px 18px;
+  padding-left: 8px;
+  border-left: 3px solid var(--warn);
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
 .toc-part + .toc-part {
   margin-top: 18px;
 }

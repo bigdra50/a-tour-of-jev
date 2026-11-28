@@ -1,18 +1,22 @@
 import { LESSONS, PARTS } from "../lessons/index.ts";
+import { PROGRESS_LESSONS } from "../lessons/progress.ts";
 import type { LessonId } from "../lessons/types.ts";
 import { useI18n } from "./i18n.tsx";
 
 export function Toc({
   current,
   done,
+  syncError,
   onNavigate,
 }: {
   current: LessonId;
-  done: ReadonlySet<LessonId>;
+  done: ReadonlySet<string>;
+  /** サーバーと進捗を同期できなかった理由。同期できていれば undefined。 */
+  syncError: string | undefined;
   onNavigate: () => void;
 }) {
   const { lang, t } = useI18n();
-  const numbered = LESSONS.filter((lesson) => lesson.part !== "free");
+  const numbered = PROGRESS_LESSONS;
   const completed = numbered.filter((lesson) => done.has(lesson.id)).length;
 
   return (
@@ -23,6 +27,11 @@ export function Toc({
           <span style={{ width: `${(completed / numbered.length) * 100}%` }} />
         </span>
       </p>
+      {syncError !== undefined && (
+        <p className="toc-sync-error" role="status">
+          {t.progressUnsynced(syncError)}
+        </p>
+      )}
       {PARTS.map((part) => (
         <section key={part.id} className="toc-part">
           <h2 className="toc-part-title">{part.title[lang]}</h2>

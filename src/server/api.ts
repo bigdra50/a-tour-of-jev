@@ -15,6 +15,12 @@ import type {
 import { type Lang, type Localized, parseLang, pick } from "../contract/lang.ts";
 import { jevCostUsd } from "../contract/pricing.ts";
 import {
+  type CompletedKeys,
+  type ProgressBody,
+  type ProgressSummary,
+  validateProgressBody,
+} from "../contract/progress.ts";
+import {
   type Validation,
   validateLlmEvaluateRequest,
   validateLlmGenerateRequest,
@@ -22,6 +28,7 @@ import {
 } from "../contract/validate.ts";
 import { type Credentials, maskKey, type ResolvedKey } from "./credentials.ts";
 import { factsOf, inspectRequest, isApiPath, type Policy } from "./guard.ts";
+import type { ProgressStore } from "./progress-store.ts";
 import type { UpstreamFailure } from "./providers/errors.ts";
 import { GATEWAY_JEV_MODEL } from "./providers/gateway.ts";
 import type { LlmProvider } from "./providers/llm.ts";
@@ -37,6 +44,14 @@ export interface ApiDeps {
   readonly now?: () => number;
   /** どの要求に応えるか。ローカルの動作かホスト型か。 */
   readonly policy: Policy;
+  readonly progress: ProgressStore;
+  readonly catalog: ProgressCatalog;
+}
+
+/** 完了のキーと、進捗の要約の作り方。教材の目次から作る（src/web/lessons/progress.ts）。 */
+export interface ProgressCatalog {
+  readonly keys: ReadonlySet<string>;
+  readonly summarize: (completed: ReadonlySet<string>, lang: Lang) => ProgressSummary;
 }
 
 type ApiError = ApiErrorBody["error"];
@@ -209,8 +224,34 @@ export function createApi(deps: ApiDeps): (request: Request) => Promise<Response
     );
   };
 
+  const progressBody = (completed: CompletedKeys) => json(200, { completed } satisfies ProgressBody);
+  const saveFailed = (error: Error, lang: Lang) =>
+    apiError(500, {
+      code: "internal",
+      message: pick(
+        { ja: `進捗を保存できませんでした: ${error.message}`, en: `Could not save the progress: ${error.message}` },
+        lang,
+      ),
+    });
+
+  const progressGet: Handler = async () => progressBody(deps.progress.completed());
+
+  const progressPost: Handler = async (request, lang) => {
+    const parsed = await parseBody(request, lang, (body) => validateProgressBody(body, deps.catalog.keys));
+    if (!parsed.ok) return parsed.response;
+    return (await deps.progress.add(parsed.value)).match(progressBody, (error) => saveFailed(error, lang));
+  };
+
+  const progressDelete: Handler = async (_, lang) =>
+    (await deps.progress.clear()).match(progressBody, (error) => saveFailed(error, lang));
+
+  const progressSummary: Handler = async (_, lang) =>
+    json(200, deps.catalog.summarize(new Set(deps.progress.completed()), lang) satisfies ProgressSummary);
+
   const routes: Readonly<Record<string, Readonly<Record<string, Handler>>>> = {
     "/api/health": { GET: async () => json(200, { status: "ok" }) },
+    "/api/progress": { GET: progressGet, POST: progressPost, DELETE: progressDelete },
+    "/api/progress/summary": { GET: progressSummary },
     "/api/status": { GET: status },
     "/api/systemone": { POST: systemOne },
     "/api/llm/evaluate": { POST: llmEvaluate },

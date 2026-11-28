@@ -8,10 +8,12 @@ import type {
   StatusResponse,
   SystemOneRequest,
 } from "../../src/contract/jev.ts";
+import { normalizeKeys } from "../../src/contract/progress.ts";
 import { type ApiDeps, createApi } from "../../src/server/api.ts";
 import { upstreamFailure } from "../../src/server/providers/errors.ts";
 import type { LlmProvider } from "../../src/server/providers/llm.ts";
 import type { JevProvider } from "../../src/server/providers/types.ts";
+import { PROGRESS_KEYS, summarizeProgress } from "../../src/web/lessons/progress.ts";
 
 const answer = {
   model: "jev-1.13.0",
@@ -66,6 +68,12 @@ function api(overrides: Partial<ApiDeps> = {}) {
       return clock;
     },
     policy: { mode: "local" },
+    progress: {
+      completed: () => normalizeKeys([]),
+      add: (keys) => okAsync(keys),
+      clear: () => okAsync(normalizeKeys([])),
+    },
+    catalog: { keys: PROGRESS_KEYS, summarize: summarizeProgress },
     ...overrides,
   });
 }

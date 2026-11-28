@@ -7,12 +7,14 @@ import { fileURLToPath } from "node:url";
 import { createGateway } from "@ai-sdk/gateway";
 import { type Localized, parseLang } from "../contract/lang.ts";
 import homepage from "../web/index.html";
+import { PROGRESS_KEYS, summarizeProgress } from "../web/lessons/progress.ts";
 import { createApi } from "./api.ts";
 import { parseServerConfig } from "./config.ts";
 import { type Credentials, maskKey, parseEnvFile, resolveCredentials } from "./credentials.ts";
 import { createModelCatalog } from "./gateway-models.ts";
 import type { Policy } from "./guard.ts";
 import { buildPages, servePages } from "./pages.ts";
+import { openProgressStore } from "./progress-store.ts";
 import { createGatewayJevProvider } from "./providers/gateway.ts";
 import { createLlmProvider } from "./providers/llm.ts";
 import { createTypeSafeProvider } from "./providers/typesafe.ts";
@@ -71,6 +73,18 @@ const config = parseServerConfig({ vars: { ...envLocal, ...process.env }, home: 
     ]),
 );
 const policy: Policy = config.mode === "hosted" ? { mode: "hosted", origin: config.origin } : { mode: "local" };
+const progress = (
+  await openProgressStore({ dir: config.dataDir, now: Date.now, log: (message) => console.error(say(message)) })
+).match(
+  (store) => store,
+  (error) =>
+    exitWith([
+      {
+        ja: `進捗のフォルダー ${config.dataDir} を使えないので起動しません: ${error.message}`,
+        en: `The tour does not start because the progress folder ${config.dataDir} cannot be used: ${error.message}`,
+      },
+    ]),
+);
 
 const credentials = resolveCredentials([
   { origin: { ja: "環境変数", en: "environment variable" }, vars: process.env },
@@ -98,6 +112,8 @@ const api = createApi({
     : {}),
   llmModels: catalog.curated,
   policy,
+  progress,
+  catalog: { keys: PROGRESS_KEYS, summarize: summarizeProgress },
 });
 
 const workerSource = await buildWorker();
@@ -131,7 +147,7 @@ const server =
         });
       })();
 
-// コンテナの PID 1 で動くと、SIGTERM の既定の動作（終了）が働かない。受けて、処理中の要求を終えてから止まる
+// コンテナの PID 1 で動くと、SIGTERM の既定の動作（終了）が働かない。受けて、処理中の要求（進捗の書き込みを含む）を終えてから止まる
 process.on("SIGTERM", () => {
   void server.stop().then(() => process.exit(0));
 });
@@ -141,6 +157,7 @@ console.log(
     config.mode === "local"
       ? `A Tour of Jev: http://localhost:${server.port}/`
       : `A Tour of Jev: ${config.origin.origin}/ (${lang === "ja" ? "待ち受け" : "listening on"} ${config.hostname}:${server.port})`,
+    `  ${lang === "ja" ? "進捗" : "Progress"}: ${config.dataDir}`,
     ...describeKeys(credentials),
     ...credentials.notes.map((note) => (lang === "ja" ? `  注: ${note.ja}` : `  Note: ${note.en}`)),
     ...(credentials.typesafe || credentials.gateway
